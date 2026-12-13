@@ -70,6 +70,24 @@ def _status_callback(step: str, progress: int):
     STATUS["progress"] = progress
 
 
+OUTPUT_ROOT = os.path.realpath("output")
+
+
+def _resolve_project_dir(slug_or_dir: str) -> str:
+    """Resolve a project slug or relative output path safely inside OUTPUT_ROOT."""
+    if not slug_or_dir or "\x00" in slug_or_dir:
+        raise HTTPException(400, "Invalid project path.")
+    cleaned = slug_or_dir.replace("\\", "/").strip("/")
+    if cleaned.startswith("output/"):
+        cleaned = cleaned[len("output/"):]
+    if not cleaned or "/" in cleaned or cleaned in (".", ".."):
+        raise HTTPException(400, "Invalid project identifier.")
+    resolved = os.path.realpath(os.path.join(OUTPUT_ROOT, cleaned))
+    if os.path.dirname(resolved) != OUTPUT_ROOT:
+        raise HTTPException(400, "Invalid project path.")
+    return resolved
+
+
 def _run_generation(req: GenerateRequest):
     global STATUS
     try:
@@ -184,6 +202,9 @@ async def api_generate(req: GenerateRequest, bg: BackgroundTasks):
 async def api_regenerate(req: RegenRequest, bg: BackgroundTasks):
     if STATUS["status"] == "running":
         raise HTTPException(400, "A job is already running.")
+    req.project_dir = _resolve_project_dir(req.project_dir)
+    if not os.path.isdir(req.project_dir):
+        raise HTTPException(404, "Project directory not found.")
     bg.add_task(_run_regen, req)
     return {"message": "Regeneration started"}
 
@@ -192,8 +213,8 @@ async def api_regenerate(req: RegenRequest, bg: BackgroundTasks):
 async def api_rerender_endpoint(req: RerenderRequest, bg: BackgroundTasks):
     if STATUS["status"] == "running":
         raise HTTPException(400, "A job is already running.")
-    project_dir = os.path.join("output", req.project_slug)
-    if not os.path.exists(project_dir):
+    project_dir = _resolve_project_dir(req.project_slug)
+    if not os.path.isdir(project_dir):
         raise HTTPException(404, "Project directory not found.")
     bg.add_task(_run_rerender, project_dir)
     return {"message": "Re-rendering started"}
@@ -211,7 +232,8 @@ async def api_projects():
 
 @app.get("/api/project/{slug}")
 async def api_project_detail(slug: str):
-    plan_file = os.path.join("output", slug, "project_plan.json")
+    project_dir = _resolve_project_dir(slug)
+    plan_file = os.path.join(project_dir, "project_plan.json")
     if not os.path.exists(plan_file):
         raise HTTPException(404, "Project not found")
     with open(plan_file, "r", encoding="utf-8") as f:
@@ -224,9 +246,9 @@ async def api_project_detail(slug: str):
             rel = os.path.relpath(sc["audio_file"], "output").replace("\\", "/")
             sc["audio_url"] = f"/media/{rel}"
     # Final video url if exists
-    for fn in os.listdir(os.path.join("output", slug)):
+    for fn in os.listdir(project_dir):
         if fn.endswith("_final.mp4"):
-            plan["final_video_url"] = f"/media/{slug}/{fn}"
+            plan["final_video_url"] = f"/media/{os.path.basename(project_dir)}/{fn}"
             break
     return plan
 
